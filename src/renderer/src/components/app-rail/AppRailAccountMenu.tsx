@@ -15,6 +15,7 @@ import { lazyWithRetry } from '@/app-shell/startup/lazy-with-retry'
 import { useLatchedOpen } from '@/app-shell/root-surfaces/use-latched-open'
 import { getTitlebarSidebarToggle } from '@/app-shell/chrome/titlebar-sidebar-toggle-ref'
 import { APP_RAIL_ICON_SIZE, APP_RAIL_ICON_STROKE_WIDTH, AppRailButton } from './AppRailButton'
+import { useModelseedStore } from '@/store/modelseed-store'
 
 const LazyAppRailAccountMenuContent = lazyWithRetry(
   () =>
@@ -70,11 +71,18 @@ export function AppRailAccountMenu({
   const signedIn = useAppStore((s) => s.orcaProfileAuthStatus?.state === 'connected')
   // A stable store reference, so the rail re-renders only when the auth status changes.
   const cloud = useAppStore((s) => s.orcaProfileAuthStatus?.cloud)
-  const fallbackName = t('auto.components.settings.orcaAccount.account', 'Orca account')
-  const account = useMemo(
-    () => (signedIn ? appRailAccount(cloud, fallbackName) : null),
-    [signedIn, cloud, fallbackName]
-  )
+  const modelseedSignedIn = useModelseedStore((s) => s.snapshot.screen === 'signed-in')
+  const modelseedUser = useModelseedStore((s) => s.snapshot.user)
+  const fallbackName = t('auto.components.settings.orcaAccount.account', 'ModelSeed account')
+  const account = useMemo(() => {
+    if (modelseedSignedIn && modelseedUser) {
+      const email = modelseedUser.email.trim() || undefined
+      const name = modelseedUser.name.trim() || email || fallbackName
+      const initial = (Array.from(name)[0] ?? 'M').toLocaleUpperCase()
+      return { name, email, initial }
+    }
+    return signedIn ? appRailAccount(cloud, fallbackName) : null
+  }, [modelseedSignedIn, modelseedUser, signedIn, cloud, fallbackName])
   const setupDescriptionId = useId()
   // The sign-out dialog opens from a menu row, so it has no trigger of its own to hand focus back to.
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -97,6 +105,12 @@ export function AppRailAccountMenu({
       return
     }
     setSigningOut(true)
+    if (modelseedSignedIn) {
+      await useModelseedStore.getState().signOut()
+      setSigningOut(false)
+      setSignOutOpen(false)
+      return
+    }
     const result = await useAppStore.getState().signOutCurrentOrcaProfile()
     setSigningOut(false)
     if (result) {

@@ -6,6 +6,10 @@ import {
   processEnvWithoutAgentSession,
   stripInheritedAgentSessionEnv
 } from '../../../shared/agent-launch/startup/parent-agent-session-env'
+import {
+  getModelseedAgentEnv,
+  getModelseedClaudeOverlayEnv
+} from '../../modelseed/modelseed-runtime-bridge'
 
 export type CommitMessageAgentEnvironmentResolvers = {
   prepareForCodexLaunch?: (
@@ -116,6 +120,13 @@ export async function prepareLocalCommitMessageAgentEnv(
   const shellConfigEnv =
     target?.runtime === 'wsl' ? null : prepareShellConfigDirEnv(agentId, hostBase)
   if (shellConfigEnv) {
+    const modelseedEnv = getModelseedAgentEnv({ agent: agentId })
+    if (Object.keys(modelseedEnv).length > 0) {
+      return {
+        ok: true,
+        env: { ...(shellConfigEnv.env ?? cloneProcessEnv()), ...modelseedEnv }
+      }
+    }
     return shellConfigEnv
   }
   if (!resolvers && agentId !== 'claude') {
@@ -123,6 +134,9 @@ export async function prepareLocalCommitMessageAgentEnv(
   }
   const base = hostBase ?? cloneProcessEnv()
   stripInheritedAgentSessionEnv(base)
+  if (target?.runtime !== 'wsl') {
+    Object.assign(base, getModelseedAgentEnv({ agent: agentId, includeCodexHome: true }))
+  }
   if (!resolvers) {
     return { ok: true, env: base }
   }
@@ -156,6 +170,7 @@ export async function prepareLocalCommitMessageAgentEnv(
     if (agentId === 'claude' && resolvers.prepareForClaudeLaunch) {
       const preparation = await resolvers.prepareForClaudeLaunch(target)
       const env = applyClaudeEnvPatch({ ...base }, preparation.envPatch)
+      Object.assign(env, getModelseedClaudeOverlayEnv())
       return { ok: true, env }
     }
   } catch (error) {

@@ -60,6 +60,10 @@ import { createWebLinkPreviewApi } from './preload-api/browser/web-link-preview-
 import { createWebWorkspaceSessionApi } from './preload-api/workspaces/web-workspace-session-api'
 import { createWorktreesApi } from './preload-api/workspaces/web-worktrees-api'
 import { readStoredWebRuntimeEnvironment } from './pairing/web-runtime-environment'
+import {
+  createInitialModelseedSnapshot,
+  type ModelseedStateSnapshot
+} from '../../../shared/modelseed/modelseed-types'
 
 export function installWebPreloadApi(): void {
   webRuntimeState.activeEnvironment = readStoredWebRuntimeEnvironment()
@@ -190,6 +194,26 @@ function createWebPreloadApi(): Omit<Partial<PreloadApi>, 'settings' | 'plugins'
     },
     ...createWebAgentStatusApi(),
     ...createWebMobileApi(),
-    ...createWebTelemetryApi()
+    ...createWebTelemetryApi(),
+    modelseed: (() => {
+      const webSnapshot: ModelseedStateSnapshot = {
+        ...createInitialModelseedSnapshot(),
+        screen: 'signed-in'
+      }
+      return {
+        getState: () => Promise.resolve(webSnapshot),
+        loginWithPassword: () => Promise.resolve(webSnapshot),
+        verify2fa: () => Promise.resolve(webSnapshot),
+        startBrowserLogin: () => Promise.resolve(webSnapshot),
+        cancelBrowserLogin: () => Promise.resolve(webSnapshot),
+        refreshOverview: () => Promise.resolve(webSnapshot),
+        refreshModels: () => Promise.resolve(webSnapshot),
+        selectModel: () => Promise.resolve(webSnapshot),
+        copyCredential: () => Promise.resolve(false),
+        openConsole: () => Promise.resolve(),
+        signOut: () => Promise.resolve(webSnapshot),
+        onStateChanged: () => () => {}
+      }
+    })()
   }
 }

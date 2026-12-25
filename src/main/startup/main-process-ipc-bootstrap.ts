@@ -12,8 +12,10 @@ import {
   structuredAgentSessionsHeld
 } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { subscribeAgentSessionUploadRemoval } from '../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
+import { registerModelseedIpcHandlers } from '../ipc/modelseed-ipc'
 
 export function registerMainProcessIpcHandlers(): void {
+  registerModelseedIpcHandlers()
   ipcMain.handle('app:awaitFirstWindowStartupServices', async () => {
     await Promise.all([
       state.firstWindowStartupServicesReady,

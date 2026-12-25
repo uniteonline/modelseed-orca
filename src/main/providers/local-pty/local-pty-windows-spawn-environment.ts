@@ -17,6 +17,7 @@ import {
   resolveWindowsShellLaunchArgs
 } from '../shell-launch/windows/shell-args'
 import type { PtySpawnOptions } from '../pty/provider-contract'
+import { MODELSEED_WSL_ENV_KEYS } from '../../modelseed/modelseed-agent-config-sync'
 
 export function finalizeWindowsLocalPtySpawnEnvironment(args: {
   spawn: PtySpawnOptions
@@ -71,6 +72,10 @@ export function finalizeWindowsLocalPtySpawnEnvironment(args: {
     }
     if (spawn.env?.KITTY_WINDOW_ID !== undefined && env.KITTY_WINDOW_ID !== undefined) {
       addWslEnvKeys(env, ['KITTY_WINDOW_ID/u'])
+    }
+    const presentModelseedKeys = MODELSEED_WSL_ENV_KEYS.filter((key) => env[key] !== undefined)
+    if (presentModelseedKeys.length > 0) {
+      addWslEnvKeys(env, presentModelseedKeys)
     }
   } else if (codexHomeWslInfo || isWslCodexHomeForHost(env.CODEX_HOME)) {
     // Windows cannot use guest Codex paths; clear the alias too or shell-ready would restore it.

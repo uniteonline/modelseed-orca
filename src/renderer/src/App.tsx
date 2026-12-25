@@ -44,6 +44,7 @@ import { PluginShotReplayMount } from './components/plugins/view/PluginShotRepla
 import { AddToChatPointMenuHost } from './components/native-chat/selection-quotes/AddToChatPointMenuHost'
 import { installActiveWorktreeRemovalSuccessor } from './lib/workspace/activation/active-worktree-removal-successor'
 import { useAppStore } from './store'
+import { ModelseedLoginGate } from './components/modelseed/ModelseedLoginGate'
 
 function App(): React.JSX.Element {
   const layout = useAppChromeLayout()
@@ -136,6 +137,7 @@ function App(): React.JSX.Element {
       <AccountSwitchDialog agent="antigravity" />
       <PinnedTabCloseDialog />
       <RunningTerminalCloseDialog />
+      <ModelseedLoginGate />
       {/* Electron drag hit-testing follows DOM order, ignoring z-index; render controls last to keep them clickable. */}
       {hasCustomTitleBar && <WindowControls closeOnly={tilingWindowMode} />}
     </div>

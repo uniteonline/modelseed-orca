@@ -1,21 +1,29 @@
 import { useState } from 'react'
-import { BookOpen, Check, CircleUserRound, Files, Info, Smartphone } from 'lucide-react'
+import {
+  Check,
+  CircleUserRound,
+  Copy,
+  Cpu,
+  ExternalLink,
+  KeyRound,
+  LogOut,
+  RefreshCw,
+  Wallet
+} from 'lucide-react'
+import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useOrcaProfileAuthStatusRefresh } from '@/components/orca-profiles/use-orca-profile-auth-status-refresh'
 import { cn } from '@/lib/class-names'
 import { translate } from '@/i18n/i18n'
-import { useIntlLocale, useTranslate, type Translate } from '@/i18n/use-translate'
-import { useAppStore } from '@/store/index'
-import { OrcaProfileSignOutConfirmDialog } from '../../../orca-profiles/OrcaProfileSignOutConfirmDialog'
-import { OrcaSignInButton, OrcaSignInWaitNotice } from '../../../orca-profiles/OrcaSignInProgress'
-import { isOrcaCloudConsoleAvailable } from '../../../../../../shared/orca-cloud-console'
+import { useTranslate, type Translate } from '@/i18n/use-translate'
+import { useModelseedStore } from '@/store/modelseed-store'
+import type { ModelseedCopyTarget } from '../../../../../../shared/modelseed/modelseed-types'
 import {
-  getDesktopReportingOrgIds,
-  getOrcaCloudTeamCapabilities
-} from '../../../../../../shared/orca-profiles/orca-cloud-team-policy'
-import { OrcaConsoleRow } from './OrcaConsoleRow'
+  formatApproxRub,
+  formatModelseedCredits,
+  getModelseedCopy,
+  useModelseedLocale
+} from '@/components/modelseed/modelseed-copy'
 
 export function accountStatusCopy(
   state: 'local' | 'unconfigured' | 'connected' | 'reconnect-required' | undefined,
@@ -28,47 +36,24 @@ export function accountStatusCopy(
   if (state === 'reconnect-required') {
     return t(
       'auto.components.settings.orcaAccount.reconnectRequired',
-      'Your session expired. Sign in again to use cloud features.'
+      'Your session expired. Sign in again to continue.'
     )
   }
   if (state === 'unconfigured') {
     return t(
       'auto.components.settings.orcaAccount.unavailable',
-      'Orca sign-in is unavailable in this build.'
+      'Account sign-in is unavailable in this build.'
     )
   }
   if (state === 'local') {
     return t(
       'auto.components.settings.orcaAccount.signedOut',
-      'Sign in to extend Orca with cloud features, including Artifacts and Orca Relay.'
+      'Sign in with ModelSeed to configure all models and endpoints automatically.'
     )
   }
   return t('auto.components.settings.orcaAccount.checking', 'Checking account status…')
 }
 
-function AccountBenefit({
-  icon: Icon,
-  title,
-  description,
-  className
-}: {
-  icon: typeof Files
-  title: string
-  description: string
-  className?: string
-}): React.JSX.Element {
-  return (
-    <div className={cn('flex items-start gap-3', className)}>
-      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div className="space-y-1">
-        <p className="text-sm font-medium">{title}</p>
-        <p className="text-xs leading-5 text-muted-foreground">{description}</p>
-      </div>
-    </div>
-  )
-}
-
-/** An Orca account's row: who it is, Connected, its status line, then the row's actions. */
 export function OrcaAccountHeader({
   name,
   connected,
@@ -89,11 +74,11 @@ export function OrcaAccountHeader({
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-sm font-medium">
-            {name?.trim() || t('auto.components.settings.orcaAccount.account', 'Orca account')}
+            {name?.trim() || t('auto.components.settings.orcaAccount.account', 'ModelSeed account')}
           </p>
           {connected ? (
-            <Badge variant="outline" className="text-[11px] text-muted-foreground">
-              <Check />
+            <Badge variant="outline">
+              <Check className="size-3" />
               {t('auto.components.settings.orcaAccount.connected', 'Connected')}
             </Badge>
           ) : null}
@@ -106,166 +91,243 @@ export function OrcaAccountHeader({
 }
 
 export function OrcaAccountSettingsPane(): React.JSX.Element {
-  const t = useTranslate()
-  const locale = useIntlLocale()
-  const authStatus = useAppStore((state) => state.orcaProfileAuthStatus)
-  const signOut = useAppStore((state) => state.signOutCurrentOrcaProfile)
-  const [signOutOpen, setSignOutOpen] = useState(false)
-  const [signingOut, setSigningOut] = useState(false)
-  const connected = authStatus?.state === 'connected'
-  const canConnect = authStatus?.configured === true
-  const teamCapabilities = getOrcaCloudTeamCapabilities(authStatus)
-  const policy = teamCapabilities?.teamPolicy
-  const reportingOrgIds = getDesktopReportingOrgIds(teamCapabilities)
-  const reportingTeams =
-    authStatus?.organizations
-      ?.filter(({ orgId }) => reportingOrgIds.includes(orgId))
-      .map(({ name }) => name) ?? []
-  const showReporting = reportingOrgIds.length > 0
-  const reportingDetails = t(
-    'auto.components.settings.orcaAccount.reportingDetails',
-    'Device reporting details'
-  )
+  const locale = useModelseedLocale()
+  const copy = getModelseedCopy(locale)
+  const snapshot = useModelseedStore((s) => s.snapshot)
+  const refreshing = useModelseedStore((s) => s.refreshing)
+  const busy = useModelseedStore((s) => s.busy)
+  const refreshOverview = useModelseedStore((s) => s.refreshOverview)
+  const refreshModels = useModelseedStore((s) => s.refreshModels)
+  const copyCredential = useModelseedStore((s) => s.copyCredential)
+  const openConsole = useModelseedStore((s) => s.openConsole)
+  const signOut = useModelseedStore((s) => s.signOut)
 
-  useOrcaProfileAuthStatusRefresh()
+  const [copiedTarget, setCopiedTarget] = useState<ModelseedCopyTarget | null>(null)
+  const connected = snapshot.screen === 'signed-in' && snapshot.user !== null
+  const balance = snapshot.balance
+  const primarySub = balance?.subscriptions[0] ?? null
+  const totalRub = balance ? formatApproxRub(balance.totalCredits, balance.rubPerUsd) : null
 
-  const confirmSignOut = async (): Promise<void> => {
-    if (signingOut) {
-      return
-    }
-    setSigningOut(true)
-    const result = await signOut()
-    setSigningOut(false)
-    if (result) {
-      setSignOutOpen(false)
+  const handleCopy = async (target: ModelseedCopyTarget): Promise<void> => {
+    const ok = await copyCredential(target)
+    if (ok) {
+      setCopiedTarget(target)
+      toast.success(copy.copied)
+      window.setTimeout(() => {
+        setCopiedTarget((curr) => (curr === target ? null : curr))
+      }, 1500)
     }
   }
 
   return (
-    <>
-      <div className="space-y-6">
-        <OrcaAccountHeader
-          name={authStatus?.cloud?.displayName}
-          connected={connected}
-          line={accountStatusCopy(authStatus?.state, authStatus?.cloud?.email, t)}
-        >
-          {connected ? (
+    <div className="space-y-6">
+      <OrcaAccountHeader
+        name={snapshot.user?.name || copy.accountPaneTitle}
+        connected={connected}
+        line={
+          connected
+            ? snapshot.user?.email || copy.accountPaneConnected
+            : copy.loginSubtitle
+        }
+      >
+        {connected ? (
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              disabled={signingOut}
-              onClick={() => setSignOutOpen(true)}
+              disabled={refreshing}
+              onClick={() => void refreshOverview()}
             >
-              {t('auto.components.settings.orcaAccount.signOut', 'Sign out')}
+              <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} aria-hidden />
+              {copy.refresh}
             </Button>
-          ) : (
-            <OrcaSignInButton size="sm" disabled={!canConnect}>
-              {authStatus?.state === 'reconnect-required'
-                ? t('auto.components.settings.orcaAccount.signInAgain', 'Sign in again')
-                : t('auto.components.settings.orcaAccount.signIn', 'Sign in to Orca')}
-            </OrcaSignInButton>
-          )}
-          {connected ? null : <OrcaSignInWaitNotice className="basis-full" />}
-        </OrcaAccountHeader>
-
-        {policy && (
-          <div className="flex items-center gap-1 text-settings-detail text-muted-foreground">
-            <p>
-              {t(
-                'auto.components.settings.orcaAccount.managed',
-                'Your team manages some Orca settings.'
-              )}
-            </p>
-            {showReporting && (
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={reportingDetails}
-                  >
-                    <Info aria-hidden className="size-3.5" />
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  aria-label={reportingDetails}
-                  className="w-80 max-w-[calc(100vw-2rem)]"
-                >
-                  <div className="space-y-2 p-3 text-sm">
-                    <p>
-                      {reportingTeams.length === reportingOrgIds.length
-                        ? t(
-                            'auto.components.settings.orcaAccount.deviceReportNamedViewers',
-                            'Owners and admins at {{teams}} can view reports from this device.',
-                            { teams: new Intl.ListFormat(locale).format(reportingTeams) }
-                          )
-                        : t(
-                            'auto.components.settings.orcaAccount.deviceReportViewers',
-                            'Team owners and admins can view reports from this device.'
-                          )}
-                    </p>
-                    <p>
-                      {t(
-                        'auto.components.settings.orcaAccount.reportingDisclosure',
-                        'The Devices view shows your Orca version, release channel, device name, platform, update status, required plugins Orca couldn’t install, and when the device last reported.'
-                      )}
-                    </p>
-                  </div>
-                </PopoverContent>
-              </Popover>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void openConsole('wallet', locale)}
+            >
+              <Wallet className="size-3.5" aria-hidden />
+              {copy.topUp}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void signOut()}
+            >
+              <LogOut className="size-3.5" aria-hidden />
+              {copy.signOut}
+            </Button>
           </div>
-        )}
-        {isOrcaCloudConsoleAvailable(authStatus) ? <OrcaConsoleRow /> : null}
+        ) : null}
+      </OrcaAccountHeader>
 
-        <div className="space-y-4 border-t border-border/60 pt-5">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
-            {t('auto.components.settings.orcaAccount.benefitsTitle', 'Included with your account')}
-          </p>
-          <div className="space-y-5">
-            <div className="grid gap-5 md:grid-cols-2 md:gap-0 md:divide-x md:divide-border/60">
-              <AccountBenefit
-                icon={Files}
-                className="md:pr-6"
-                title={t('auto.components.settings.orcaAccount.artifactsTitle', 'Artifact sharing')}
-                description={t(
-                  'auto.components.settings.orcaAccount.artifactsDescription',
-                  'Publish HTML and Markdown files, then manage every shared link from Orca.'
-                )}
-              />
-              <AccountBenefit
-                icon={Smartphone}
-                className="md:pl-6"
-                title={t('auto.components.settings.orcaAccount.relayTitle', 'Orca Relay')}
-                description={t(
-                  'auto.components.settings.orcaAccount.relayDescription',
-                  'Connect Orca Mobile to this desktop across cellular or any Wi-Fi.'
-                )}
-              />
+      {connected ? (
+        <>
+          {/* Live Balance & Spend Cards */}
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="rounded-lg border border-border/70 bg-card/60 p-3.5">
+              <div className="text-2xs text-muted-foreground">{copy.creditsLabel}</div>
+              <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                {balance ? formatModelseedCredits(balance.totalCredits) : '—'}
+              </div>
+              <div className="mt-1 text-2xs text-muted-foreground">
+                {copy.topupBalanceLabel}:{' '}
+                {balance ? formatModelseedCredits(balance.topupCredits) : '—'}
+                {totalRub ? ` · ${totalRub}` : ''}
+              </div>
             </div>
-            {/* Put the third benefit below at full width so it cannot squeeze the existing pair. */}
-            <AccountBenefit
-              icon={BookOpen}
-              className="border-t border-border/60 pt-5"
-              title={t('auto.components.settings.orcaAccount.skillsTitle', 'Skill sharing')}
-              description={t(
-                'auto.components.settings.orcaAccount.skillsDescription',
-                'Share one skill or a whole set behind an unlisted link, and install them on any machine you use.'
-              )}
-            />
-          </div>
-        </div>
-      </div>
 
-      <OrcaProfileSignOutConfirmDialog
-        open={signOutOpen}
-        onOpenChange={setSignOutOpen}
-        onConfirm={() => void confirmSignOut()}
-        signingOut={signingOut}
-      />
-    </>
+            <div className="rounded-lg border border-border/70 bg-card/60 p-3.5">
+              <div className="text-2xs text-muted-foreground">{copy.planBalanceLabel}</div>
+              <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                {balance ? formatModelseedCredits(balance.planCredits) : '—'}
+              </div>
+              <div className="mt-1 truncate text-2xs text-muted-foreground">
+                {primarySub
+                  ? `${primarySub.planTitle} (${formatModelseedCredits(primarySub.remainingCredits)} / ${formatModelseedCredits(primarySub.totalCredits)})`
+                  : copy.noActivePlan}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-border/70 bg-card/60 p-3.5">
+              <div className="text-2xs text-muted-foreground">{copy.todaySpendLabel}</div>
+              <div className="mt-1 text-lg font-semibold tabular-nums text-foreground">
+                {balance ? formatModelseedCredits(balance.todayUsedCredits) : '—'}
+              </div>
+              <div className="mt-1 text-2xs text-muted-foreground">
+                {balance
+                  ? `${balance.todayRequests} ${copy.todayRequestsUnit} · ${copy.totalSpendLabel} ${formatModelseedCredits(balance.totalUsedCredits)}`
+                  : copy.staleHint}
+              </div>
+            </div>
+          </div>
+
+          {/* Pre-configured Gateway Credentials */}
+          {snapshot.connection ? (
+            <div className="space-y-3 border-t border-border/60 pt-5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-medium text-foreground">{copy.gatewayConfigTitle}</p>
+                  <p className="text-xs text-muted-foreground">{copy.gatewayConfigSubtitle}</p>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void openConsole('keys', locale)}
+                >
+                  <ExternalLink className="size-3.5" aria-hidden />
+                  {copy.openKeys}
+                </Button>
+              </div>
+
+              <div className="space-y-2.5">
+                <SettingsCredentialRow
+                  label={copy.openaiBaseUrlLabel}
+                  value={snapshot.connection.baseUrl}
+                  copied={copiedTarget === 'baseUrl'}
+                  copyLabel={copy.copy}
+                  copiedLabel={copy.copied}
+                  onCopy={() => void handleCopy('baseUrl')}
+                />
+                <SettingsCredentialRow
+                  label={copy.anthropicBaseUrlLabel}
+                  value={snapshot.connection.anthropicBaseUrl}
+                  copied={copiedTarget === 'anthropicBaseUrl'}
+                  copyLabel={copy.copy}
+                  copiedLabel={copy.copied}
+                  onCopy={() => void handleCopy('anthropicBaseUrl')}
+                />
+                <SettingsCredentialRow
+                  label={copy.apiKeyLabel}
+                  value={snapshot.connection.maskedApiKey}
+                  copied={copiedTarget === 'apiKey'}
+                  copyLabel={copy.copy}
+                  copiedLabel={copy.copied}
+                  onCopy={() => void handleCopy('apiKey')}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {/* Included Capabilities Summary */}
+          <div className="space-y-4 border-t border-border/60 pt-5">
+            <div className="grid gap-5 md:grid-cols-2">
+              <div className="flex items-start gap-3">
+                <Cpu className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <p className="text-sm font-medium">{copy.modelsSyncedTitle}</p>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-6"
+                      aria-label={copy.refreshModels}
+                      onClick={() => void refreshModels()}
+                    >
+                      <RefreshCw className={cn('size-3', refreshing && 'animate-spin')} aria-hidden />
+                    </Button>
+                  </div>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {copy.modelsSyncedDesc(snapshot.models.length)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3">
+                <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">{copy.zeroConfigTitle}</p>
+                  <p className="text-xs leading-5 text-muted-foreground">{copy.zeroConfigDesc}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+function SettingsCredentialRow({
+  label,
+  value,
+  copied,
+  copyLabel,
+  copiedLabel,
+  onCopy
+}: {
+  label: string
+  value: string
+  copied: boolean
+  copyLabel: string
+  copiedLabel: string
+  onCopy: () => void
+}): React.JSX.Element {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/35 px-3 py-2">
+      <div className="min-w-0">
+        <div className="text-2xs text-muted-foreground">{label}</div>
+        <code className="block truncate font-mono text-xs text-foreground">{value}</code>
+      </div>
+      <Button type="button" variant="outline" size="sm" onClick={onCopy}>
+        {copied ? (
+          <>
+            <Check className="size-3.5 text-workspace-status-review" aria-hidden />
+            {copiedLabel}
+          </>
+        ) : (
+          <>
+            <Copy className="size-3.5" aria-hidden />
+            {copyLabel}
+          </>
+        )}
+      </Button>
+    </div>
   )
 }

@@ -15,6 +15,7 @@ import { resolveClaudeCommand } from '../../../codex-cli/command'
 import { withoutInheritedClaudeConfigDir } from './claude-config-dir-pin'
 import { stripInheritedAgentSessionEnv } from '../../../../shared/agent-launch/startup/parent-agent-session-env'
 import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
+import { getModelseedClaudeOverlayEnv } from '../../../modelseed/modelseed-runtime-bridge'
 
 function cloneDefinedEnv(env: NodeJS.ProcessEnv | Record<string, string>): Record<string, string> {
   const next: Record<string, string> = {}
@@ -99,7 +100,12 @@ export function claudeChildEnv(
 ): Record<string, string> {
   const inherited = withoutInheritedClaudeConfigDir(sources.inheritedEnv, process.platform)
   stripInheritedAgentSessionEnv(inherited)
-  const env = decorateEnv(overlayEnvironmentVariables(inherited, sources.overlay, process.platform))
+  const decorated = decorateEnv(overlayEnvironmentVariables(inherited, sources.overlay, process.platform))
+  const modelseedOverlay = getModelseedClaudeOverlayEnv()
+  const env =
+    Object.keys(modelseedOverlay).length > 0
+      ? overlayEnvironmentVariables(decorated, modelseedOverlay, process.platform)
+      : decorated
   return runtimeOnPath
     ? withCliRuntimeOnPath(sources.command, env, { platform: process.platform })
     : env

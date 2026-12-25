@@ -38,6 +38,7 @@ import { getClaudeHookPluginDir } from '../../../claude/hooks/claude-hook-plugin
 import { applyManagedDataAccountEnvironment } from '../../../managed-data-accounts/launch-environment'
 import { applyOpenCodeStatusPluginEnv, captureOpenCodeSourceConfig } from './opencode-config'
 import { applyRemoteViewerClipboardEnv } from './remote-viewer-clipboard-env'
+import { applyModelseedPtyEnv } from '../../../modelseed/modelseed-runtime-bridge'
 
 /** Mutate host-local PTY environment only for local execution; SSH cannot use these loopback endpoints or filesystem paths. */
 export function buildPtyHostEnv(
@@ -327,6 +328,13 @@ export function buildPtyHostEnv(
 
   // Scrub after prepends: sparse daemon env may make them reread unsanitized ambient PATH.
   stripLegacyTerminalShimEnv(baseEnv, process.platform)
+
+  // Auto-inject signed-in Modelseed base_url, api_key, and model selection into all local PTYs.
+  applyModelseedPtyEnv(baseEnv, {
+    launchAgent: opts.launchAgent,
+    isWsl: opts.isWsl,
+    hasExplicitCodexHome: Boolean(opts.selectedCodexHomePath) || opts.skipCodexHomeEnv === true
+  })
 
   if (!opts.isWsl) {
     ensureOpenCodeStartupPromptForLaunch(baseEnv)

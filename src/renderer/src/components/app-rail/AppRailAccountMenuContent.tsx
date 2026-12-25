@@ -17,6 +17,12 @@ import {
 } from '@/components/sidebar/chrome/help-menu-controller'
 import { refocusTriggerIfFocusLost } from './app-rail-menu-focus'
 import type { AppRailAccount } from './AppRailAccountMenu'
+import { useModelseedStore } from '@/store/modelseed-store'
+import {
+  formatModelseedCredits,
+  getModelseedCopy,
+  useModelseedLocale
+} from '@/components/modelseed/modelseed-copy'
 
 export type AppRailAccountMenuContentProps = {
   account: AppRailAccount | null
@@ -42,6 +48,9 @@ export function AppRailAccountMenuContent({
   viewAtOpenRef
 }: AppRailAccountMenuContentProps): React.JSX.Element {
   const t = useTranslate()
+  const modelseedLocale = useModelseedLocale()
+  const modelseedCopy = getModelseedCopy(modelseedLocale)
+  const modelseedBalance = useModelseedStore((s) => s.snapshot.balance)
   const canSignIn = useAppStore((s) => s.orcaProfileAuthStatus?.configured === true)
   const reconnect = useAppStore((s) => s.orcaProfileAuthStatus?.state === 'reconnect-required')
   const signingIn = useAppStore((s) => Boolean(s.orcaProfileSignInProgress))
@@ -85,6 +94,13 @@ export function AppRailAccountMenuContent({
             {account.email && account.email !== account.name ? (
               <div className="truncate text-[11px] text-muted-foreground" title={account.email}>
                 {account.email}
+              </div>
+            ) : null}
+            {modelseedBalance ? (
+              <div className="mt-0.5 truncate text-3xs tabular-nums text-muted-foreground">
+                {modelseedCopy.creditsLabel}: {formatModelseedCredits(modelseedBalance.totalCredits)} ·{' '}
+                {modelseedCopy.todaySpendLabel}:{' '}
+                {formatModelseedCredits(modelseedBalance.todayUsedCredits)}
               </div>
             ) : null}
           </div>

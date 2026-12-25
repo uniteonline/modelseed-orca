@@ -9,6 +9,7 @@ import {
   getSystemCodexHomePath
 } from '../../../codex/configuration/homes/codex-home-paths'
 import { resolveAbsoluteDirOverride } from '../../../../shared/file-access/absolute-dir-override'
+import { getModelseedManagedCodexHomeActive } from '../../../modelseed/modelseed-runtime-bridge'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -59,9 +60,11 @@ export async function resolveStructuredCodexAccountHomePath(
 ): Promise<string> {
   // A create has no process yet, so the current selection is what it must follow.
   const resolvedHome = await deps.resolveLaunchHome?.({ launchEnv: deps.launchEnv })
+  const modelseedCodexHome = getModelseedManagedCodexHomeActive()
   const configuredHome = deps.launchEnv.CODEX_HOME
   return (
     resolvedHome?.trim() ||
+    modelseedCodexHome ||
     (deps.resolveLaunchHome ? getSystemCodexHomePath() : configuredHome?.trim()) ||
     getSystemCodexHomePath()
   )

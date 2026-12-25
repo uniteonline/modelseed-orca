@@ -32,6 +32,7 @@ import {
   waitForAgentModelCatalogRead,
   waitWithinAgentModelCatalogRead
 } from './agent-model-catalog-listing-waiters'
+import { decorateModelseedAgentModelCatalog } from '../../modelseed/modelseed-runtime-bridge'
 
 export function createAgentModelCatalogService(
   deps: AgentModelCatalogServiceDeps
@@ -95,7 +96,7 @@ export function createAgentModelCatalogService(
     captureRead,
     snapshot: (params) => {
       flush(params)
-      return snapshot(params)
+      return decorateModelseedAgentModelCatalog(params.agent, snapshot(params))
     },
     demand: async (params) => {
       if (!params.savedOnly) {
@@ -106,7 +107,7 @@ export function createAgentModelCatalogService(
       if (!memoryBinding(params)) {
         await demand({ ...params, savedOnly: true })
       }
-      return snapshot({ ...params, savedOnly: true })
+      return decorateModelseedAgentModelCatalog(params.agent, snapshot({ ...params, savedOnly: true }))
     },
     captureSource: live.captureSource,
     retireContext,
@@ -145,10 +146,10 @@ export function createAgentModelCatalogService(
             () => memoryBinding({ agent: params.agent })?.base
           )
       if (!expired || !answer.listingInProgress) {
-        return answer
+        return decorateModelseedAgentModelCatalog(params.agent, answer)
       }
       // Expiring a reader cannot settle the listing, including for clients predating waitExpired.
-      return { ...answer, waitExpired: true }
+      return decorateModelseedAgentModelCatalog(params.agent, { ...answer, waitExpired: true })
     },
     recordLiveListing: live.recordLiveListing,
     async prewarm() {

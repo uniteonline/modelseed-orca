@@ -3,6 +3,7 @@ import { isTuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent-co
 import { resolveTuiAgentLaunchEnv } from '../../../../shared/agent-launch/choices/tui-agent-launch-defaults'
 import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
 import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
+import { getModelseedAgentEnv } from '../../../modelseed/modelseed-runtime-bridge'
 
 export type StructuredAgentLaunchEnvSettings = Pick<
   GlobalSettings,
@@ -34,10 +35,15 @@ export function structuredAgentLaunchEnv(
   platform: NodeJS.Platform = process.platform
 ): Record<string, string> {
   const agentEnv = isTuiAgent(agent) ? resolveTuiAgentLaunchEnv(agent, settings) : {}
+  const modelseedEnv = getModelseedAgentEnv({ agent })
   return overlayEnvironmentVariables(
     overlayEnvironmentVariables(
-      configuredProxyEnvUnder(settings, [agentEnv, accountEnv]),
-      agentEnv,
+      overlayEnvironmentVariables(
+        configuredProxyEnvUnder(settings, [agentEnv, modelseedEnv, accountEnv]),
+        agentEnv,
+        platform
+      ),
+      modelseedEnv,
       platform
     ),
     accountEnv,

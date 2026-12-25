@@ -35,6 +35,7 @@ import { codexArgsMcpServerNames, codexStructuredLaunchArgs } from './codex-stru
 import { codexReadOnlyThreadConfig } from '../prompts/codex-structured-read-only'
 import { codexOrcaHooksOffArgs } from './codex-structured-orca-hooks-off'
 import { getSystemCodexHomePath } from '../../configuration/homes/codex-home-paths'
+import { getModelseedManagedCodexHomeActive } from '../../../modelseed/modelseed-runtime-bridge'
 import {
   LEGACY_NATIVE_CHAT_VISUALS_DIR_ENV,
   NATIVE_CHAT_SCRATCH_DIR_ENV,
@@ -171,7 +172,10 @@ export function codexStructuredLaunchPart(
     const developerInstructions = await basis.instructions(
       linkedSkillsSection(linkedSkills.projects, [])
     )
-    const codexHome = accountHome.path || environment?.CODEX_HOME || getSystemCodexHomePath()
+    const modelseedCodexHome = getModelseedManagedCodexHomeActive()
+    const effectiveAccountCodexHome = accountHome.path || modelseedCodexHome || ''
+    const codexHome =
+      effectiveAccountCodexHome || environment?.CODEX_HOME || getSystemCodexHomePath()
     // Codex merges a same-named server from Orca into one of its own, so that one runs alone.
     const tools = await deliverHostMcpServers(
       record.sessionId,
@@ -214,7 +218,7 @@ export function codexStructuredLaunchPart(
         ...(tools.appBound ? { appBoundGrants: true as const } : {}),
         // Before the user's args: a later -c table replaces this one, so their hooks.state wins.
         args: [...prefixArgs, ...codexOrcaHooksOffArgs(codexHome), ...args, 'app-server'],
-        codexHome: accountHome.path,
+        codexHome: effectiveAccountCodexHome,
         resumeThreadId,
         ...(supersedeIfUnsaved ? { supersedeIfUnsaved } : {}),
         // Own settings leaves a new thread to config and a resumed thread to its saved policy.
@@ -239,7 +243,10 @@ export function codexStructuredLaunchPart(
       },
       env: withNativeChatVisualsEnv(
         withSessionMcpToolsEnv(
-          { ...environment, ...(accountHome.path ? { CODEX_HOME: accountHome.path } : {}) },
+          {
+            ...environment,
+            ...(effectiveAccountCodexHome ? { CODEX_HOME: effectiveAccountCodexHome } : {})
+          },
           tools
         ),
         visuals

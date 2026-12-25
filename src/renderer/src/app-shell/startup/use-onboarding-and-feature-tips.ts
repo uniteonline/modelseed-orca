@@ -14,6 +14,7 @@ import {
   trackOrcaCliFeatureTipShown
 } from '../../components/feature-tips/feature-tip-telemetry'
 import { useAppStore } from '../../store/index'
+import { useModelseedStore } from '../../store/modelseed-store'
 import { isWebClientLocation } from '../platform/web-client-location'
 import { useBotsEnabled, useHasBot } from '../../lib/bot-catalog'
 import type { OnboardingState } from '../../../../shared/onboarding/onboarding-state-types'
@@ -30,6 +31,7 @@ export function useOnboardingAndFeatureTips() {
   const suppressedByOnboardingThisSessionRef = useRef(false)
 
   const activeModal = useAppStore((s) => s.activeModal)
+  const modelseedSignedIn = useModelseedStore((s) => s.snapshot.screen === 'signed-in')
   const settings = useAppStore((s) => s.settings)
   const persistedUIReady = useAppStore((s) => s.persistedUIReady)
   const featureTipsSeenIds = useAppStore((s) => s.featureTipsSeenIds)
@@ -48,7 +50,15 @@ export function useOnboardingAndFeatureTips() {
   )
 
   const applyStartupOnboardingState = useCallback((state: OnboardingState): void => {
-    setOnboarding(state)
+    // ModelSeed Orca replaces first-run onboarding and promo tips with zero-config sign-in.
+    if (state.closedAt === null) {
+      const closedAt = Date.now()
+      suppressedByOnboardingThisSessionRef.current = true
+      setOnboarding({ ...state, closedAt, outcome: 'dismissed' })
+      void window.api?.onboarding?.update({ closedAt, outcome: 'dismissed' }).catch(() => undefined)
+    } else {
+      setOnboarding(state)
+    }
     setOnboardingLoaded(true)
   }, [])
 
@@ -121,6 +131,9 @@ export function useOnboardingAndFeatureTips() {
   }, [actions, persistedUIReady])
 
   useEffect(() => {
+    if (!modelseedSignedIn) {
+      return
+    }
     const featureTipsDecision = getFeatureTipsAppOpenDecision({
       activeModal,
       cliInstalled: featureTipCliInstalled,
@@ -182,6 +195,7 @@ export function useOnboardingAndFeatureTips() {
     featureInteractions,
     featureTipsSeenIds,
     hasBot,
+    modelseedSignedIn,
     onboarding,
     persistedUIReady,
     settings
