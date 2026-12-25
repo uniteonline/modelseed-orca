@@ -1,7 +1,11 @@
 import type { ClaudeRuntimeAuthPreparation } from '../../claude-accounts/runtime-auth/runtime-auth-types'
-import { applyClaudeEnvPatch } from '../../claude-accounts/runtime-auth/environment'
+import { applyClaudeLaunchPreparation } from '../../claude-accounts/runtime-auth/environment'
 import { readShellStartupEnvVar } from '../../pty/shell-startup/shell-startup-env'
 import { parseWslUncPath } from '../../../shared/file-access/wsl-paths'
+import {
+  textGenerationFailure,
+  type TextGenerationFailureFields
+} from '../../../shared/text-generation/text-generation-failure-copy'
 import {
   processEnvWithoutAgentSession,
   stripInheritedAgentSessionEnv
@@ -10,6 +14,7 @@ import {
   getModelseedAgentEnv,
   getModelseedClaudeOverlayEnv
 } from '../../modelseed/modelseed-runtime-bridge'
+import { inheritWindowsDiscoveryPath } from '../../pty/environment/windows-app-path'
 
 export type CommitMessageAgentEnvironmentResolvers = {
   prepareForCodexLaunch?: (
@@ -34,6 +39,7 @@ function cloneProcessEnv(): Record<string, string> {
       env[key] = value
     }
   }
+  inheritWindowsDiscoveryPath(process.env, env)
   return env
 }
 
@@ -44,6 +50,7 @@ function withoutOrcaCodexHomeOverride(base: Record<string, string>): Record<stri
     delete env.CODEX_HOME
   }
   delete env.ORCA_CODEX_HOME
+  inheritWindowsDiscoveryPath(base, env)
   return env
 }
 
@@ -92,7 +99,10 @@ function prepareShellConfigDirEnv(
   }
 
   // Recover GUI-missing auth/config exports while preferring original sources over nested PTY overlays.
-  return { ok: true, env: { ...(base ?? cloneProcessEnv()), [configVar]: value } }
+  const source = base ?? cloneProcessEnv()
+  const env = { ...source, [configVar]: value }
+  inheritWindowsDiscoveryPath(source, env)
+  return { ok: true, env }
 }
 
 async function resolveHostBaseEnv(
@@ -102,23 +112,28 @@ async function resolveHostBaseEnv(
     return undefined
   }
   try {
-    return { ...(await resolvers.resolveBaseEnvironment()) }
+    const resolved = await resolvers.resolveBaseEnvironment()
+    const env = { ...resolved }
+    inheritWindowsDiscoveryPath(resolved, env)
+    return env
   } catch (error) {
     console.error('[commit-message] Failed to resolve the login-shell environment:', error)
     return undefined
   }
 }
 
+/** No target means a host-binary spawn; resolvers must not fall back to the WSL account policy. */
 export async function prepareLocalCommitMessageAgentEnv(
   agentId: string,
   resolvers: CommitMessageAgentEnvironmentResolvers | undefined,
-  target?: CommitMessageAgentRuntimeTarget
-): Promise<{ ok: true; env?: NodeJS.ProcessEnv } | { ok: false; error: string }> {
+  spawnTarget?: CommitMessageAgentRuntimeTarget
+): Promise<{ ok: true; env?: NodeJS.ProcessEnv } | ({ ok: false } & TextGenerationFailureFields)> {
+  const target: CommitMessageAgentRuntimeTarget = spawnTarget ?? { runtime: 'host' }
   // Host agents need shell proxies/tokens; WSL resolves them in the guest.
-  const hostBase = target?.runtime === 'wsl' ? undefined : await resolveHostBaseEnv(resolvers)
+  const hostBase = target.runtime === 'wsl' ? undefined : await resolveHostBaseEnv(resolvers)
   // Shell-config agents short-circuit below; never put a Codex/Claude-style resolver agent on this path.
   const shellConfigEnv =
-    target?.runtime === 'wsl' ? null : prepareShellConfigDirEnv(agentId, hostBase)
+    target.runtime === 'wsl' ? null : prepareShellConfigDirEnv(agentId, hostBase)
   if (shellConfigEnv) {
     const modelseedEnv = getModelseedAgentEnv({ agent: agentId })
     if (Object.keys(modelseedEnv).length > 0) {
@@ -145,7 +160,7 @@ export async function prepareLocalCommitMessageAgentEnv(
     if (agentId === 'codex' && resolvers.prepareForCodexLaunch) {
       const codexHomePath = await resolvers.prepareForCodexLaunch(target)
       const wslCodexHome = codexHomePath ? parseWslUncPath(codexHomePath) : null
-      if (target?.runtime === 'wsl') {
+      if (target.runtime === 'wsl') {
         const codexHomeForTarget = wslCodexHome?.linuxPath ?? null
         // Fallback still strips Orca overlays so system-default WSL cannot inherit managed CODEX_HOME.
         return {
@@ -159,26 +174,25 @@ export async function prepareLocalCommitMessageAgentEnv(
         // Host-binary generation cannot use a guest managed home without wsl.exe routing.
         return hostBase ? { ok: true, env: hostBase } : { ok: true }
       }
-      return {
-        ok: true,
-        env: codexHomePath
-          ? { ...base, CODEX_HOME: codexHomePath }
-          : withoutOrcaCodexHomeOverride(base)
+      if (codexHomePath) {
+        const env = { ...base, CODEX_HOME: codexHomePath }
+        inheritWindowsDiscoveryPath(base, env)
+        return { ok: true, env }
       }
+      return { ok: true, env: withoutOrcaCodexHomeOverride(base) }
     }
 
     if (agentId === 'claude' && resolvers.prepareForClaudeLaunch) {
       const preparation = await resolvers.prepareForClaudeLaunch(target)
-      const env = applyClaudeEnvPatch({ ...base }, preparation.envPatch)
+      const env = { ...base }
+      inheritWindowsDiscoveryPath(base, env)
+      applyClaudeLaunchPreparation(env, preparation)
       Object.assign(env, getModelseedClaudeOverlayEnv())
       return { ok: true, env }
     }
   } catch (error) {
     console.error('[commit-message] Failed to prepare agent environment:', error)
-    return {
-      ok: false,
-      error: 'Failed to prepare the selected agent account for commit message generation.'
-    }
+    return { ok: false, ...textGenerationFailure('agentAccountPrepareFailed') }
   }
 
   return hostBase || agentId === 'claude' ? { ok: true, env: base } : { ok: true }

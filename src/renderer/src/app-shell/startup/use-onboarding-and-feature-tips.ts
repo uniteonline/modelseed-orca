@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useShallow } from 'zustand/react/shallow'
 import { onOnboardingReopened } from '../../components/onboarding/show-onboarding-event'
 import { shouldShowOnboarding } from '../../components/onboarding/should-show-onboarding'
 import {
@@ -13,11 +12,18 @@ import {
   trackCmdJPaletteFeatureTipShown,
   trackOrcaCliFeatureTipShown
 } from '../../components/feature-tips/feature-tip-telemetry'
-import { useAppStore } from '../../store/index'
+import { useAppStore } from '@/store'
+import { useAppStoreFields, useAppStoreKey } from '@/store/use-app-store-keys'
 import { useModelseedStore } from '../../store/modelseed-store'
+import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { isWebClientLocation } from '../platform/web-client-location'
+import { isPairedWebClientWindow } from '../chrome/desktop-window-chrome'
+import { isAppRailIntroAudience } from '../../components/app-rail/intro/app-rail-intro-audience'
+import { openAppRailIntro } from '../../components/app-rail/intro/app-rail-intro-actions'
 import { useBotsEnabled, useHasBot } from '../../lib/bot-catalog'
 import type { OnboardingState } from '../../../../shared/onboarding/onboarding-state-types'
+import { appStoreActions } from '@/store/actions'
+import { selectOnboardingSettled } from '@/store/onboarding/onboarding-settled-gate'
 
 export type OnboardingGate = ReturnType<typeof useOnboardingAndFeatureTips>
 
@@ -29,25 +35,32 @@ export function useOnboardingAndFeatureTips() {
   const [chatUiHereCornerCardOpen, setChatUiHereCornerCardOpen] = useState(false)
   const promptedThisSessionRef = useRef(false)
   const suppressedByOnboardingThisSessionRef = useRef(false)
+  const appRailIntroDecidedRef = useRef(false)
 
-  const activeModal = useAppStore((s) => s.activeModal)
+  const activeModal = useAppStoreKey('activeModal')
   const modelseedSignedIn = useModelseedStore((s) => s.snapshot.screen === 'signed-in')
-  const settings = useAppStore((s) => s.settings)
-  const persistedUIReady = useAppStore((s) => s.persistedUIReady)
-  const featureTipsSeenIds = useAppStore((s) => s.featureTipsSeenIds)
-  const featureInteractions = useAppStore((s) => s.featureInteractions)
-  const chatUiLaunchTipVariant = useAppStore((s) => s.chatUiLaunchTipVariant)
-  const contextualToursAutoEligible = useAppStore((s) => s.contextualToursAutoEligible)
-  const hasBot = useHasBot(useBotsEnabled() && !isWebClientLocation())
-  const actions = useAppStore(
-    useShallow((s) => ({
-      openModal: s.openModal,
-      markFeatureTipsSeen: s.markFeatureTipsSeen,
-      setChatUiLaunchTipVariant: s.setChatUiLaunchTipVariant,
-      setContextualToursAutoEligible: s.setContextualToursAutoEligible,
-      setContextualToursOnboardingVisible: s.setContextualToursOnboardingVisible
-    }))
+  const settings = useAppStoreKey('settings')
+  const persistedUIReady = useAppStoreKey('persistedUIReady')
+  const featureTipsSeenIds = useAppStoreKey('featureTipsSeenIds')
+  const featureInteractions = useAppStoreKey('featureInteractions')
+  const chatUiLaunchTipVariant = useAppStoreKey('chatUiLaunchTipVariant')
+  const contextualToursAutoEligible = useAppStoreKey('contextualToursAutoEligible')
+  const onboardingSettled = useAppStoreFields(
+    ['persistedUIReady', 'onboardingSettled'],
+    selectOnboardingSettled
   )
+  const contextualTourActive = useAppStoreKey('activeContextualTourId', (id) => id !== null)
+  const botsEnabled = useBotsEnabled()
+  const needsBotTipCheck =
+    onboardingSettled &&
+    botsEnabled &&
+    !isWebClientLocation() &&
+    persistedUIReady &&
+    onboardingLoaded &&
+    !shouldShowOnboarding(onboarding) &&
+    !featureTipsSeenIds.includes('bots-teammate')
+  const hasBot = useHasBot(needsBotTipCheck)
+  const actions = appStoreActions
 
   const applyStartupOnboardingState = useCallback((state: OnboardingState): void => {
     // ModelSeed Orca replaces first-run onboarding and promo tips with zero-config sign-in.
@@ -81,7 +94,7 @@ export function useOnboardingAndFeatureTips() {
   }, [actions, contextualToursAutoEligible, onboarding, onboardingLoaded, persistedUIReady])
 
   useEffect(() => {
-    if (!persistedUIReady) {
+    if (!onboardingSettled) {
       return
     }
 
@@ -103,7 +116,7 @@ export function useOnboardingAndFeatureTips() {
     return () => {
       cancelled = true
     }
-  }, [persistedUIReady])
+  }, [onboardingSettled])
 
   useEffect(() => {
     if (!persistedUIReady) {
@@ -131,27 +144,50 @@ export function useOnboardingAndFeatureTips() {
   }, [actions, persistedUIReady])
 
   useEffect(() => {
-    if (!modelseedSignedIn) {
+    if (!modelseedSignedIn || !isMainWindow()) {
       return
+    }
+    if (persistedUIReady && settings?.experimentalAppRail === true) {
+      appRailIntroDecidedRef.current = true
     }
     const featureTipsDecision = getFeatureTipsAppOpenDecision({
       activeModal,
       cliInstalled: featureTipCliInstalled,
       hasBot,
-      featureTipsSeenIds,
+      featureTipsSeenIds: useAppStore.getState().featureTipsSeenIds,
       featureInteractions,
       chatUiLaunchTipVariant,
       onboarding,
+      onboardingSettled,
+      contextualTourActive,
       persistedUIReady,
       promptedThisSession: promptedThisSessionRef.current,
       settings,
       suppressedByOnboardingThisSession: suppressedByOnboardingThisSessionRef.current,
-      webClient: isWebClientLocation()
+      webClient: isWebClientLocation(),
+      botsEnabled
     })
 
     if (featureTipsDecision.kind === 'suppress-for-onboarding') {
       // Avoid a second education modal during first-run onboarding.
       suppressedByOnboardingThisSessionRef.current = true
+      return
+    }
+
+    if (featureTipsDecision.kind === 'idle') {
+      // Decided once, at the first launch moment with no tip due, so it never pops up mid-session.
+      if (appRailIntroDecidedRef.current) {
+        return
+      }
+      appRailIntroDecidedRef.current = true
+      if (
+        !isWebClientLocation() &&
+        !isPairedWebClientWindow() &&
+        isAppRailIntroAudience(useAppStore.getState())
+      ) {
+        promptedThisSessionRef.current = true
+        void openAppRailIntro().catch(console.error)
+      }
       return
     }
 
@@ -190,13 +226,16 @@ export function useOnboardingAndFeatureTips() {
   }, [
     activeModal,
     actions,
+    botsEnabled,
     chatUiLaunchTipVariant,
+    contextualTourActive,
     featureTipCliInstalled,
     featureInteractions,
     featureTipsSeenIds,
     hasBot,
     modelseedSignedIn,
     onboarding,
+    onboardingSettled,
     persistedUIReady,
     settings
   ])

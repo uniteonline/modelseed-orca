@@ -11,7 +11,8 @@ const {
 const { bundledRipgrepExtraResources, finalizePackagedRipgrep } = require('./bundled-ripgrep-resources.cjs')
 
 const rootDir = join(__dirname, '..')
-const MODELSEED_ORCA_VERSION = '1.4.281'
+const pkg = require('../package.json')
+const MODELSEED_ORCA_VERSION = (process.env.MODELSEED_ORCA_VERSION || pkg.version || '1.4.322').replace(/^v/, '')
 
 function existingResource(from, to, filter) {
   if (!existsSync(join(rootDir, from))) return []

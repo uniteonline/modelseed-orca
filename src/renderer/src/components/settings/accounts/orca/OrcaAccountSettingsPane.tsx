@@ -54,15 +54,16 @@ export function accountStatusCopy(
   return t('auto.components.settings.orcaAccount.checking', 'Checking account status…')
 }
 
+/** An Orca account's row: who it is, its status line, then the row's actions. */
 export function OrcaAccountHeader({
   name,
-  connected,
   line,
+  connected,
   children
 }: {
   name: string | undefined
-  connected: boolean
   line: string
+  connected?: boolean
   children: React.ReactNode
 }): React.JSX.Element {
   const t = useTranslate()
