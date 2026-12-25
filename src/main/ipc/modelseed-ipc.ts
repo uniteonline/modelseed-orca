@@ -6,29 +6,34 @@ import type {
 } from '../../shared/modelseed/modelseed-types'
 import { modelseedService } from '../modelseed/modelseed-service'
 import { mainProcessState as state } from '../startup/main-process-state'
+import { mainWindow } from '../window/app-window-registry'
+import { sendToAllFullWindows } from '../window/app-window-routing'
 
 let registered = false
 
 export function registerModelseedIpcHandlers(): void {
-  if (registered) return
+  if (registered) {
+    return
+  }
   registered = true
 
   modelseedService.setHooks({
     getStore: () => state.store,
     focusWindow: () => {
-      const win = state.mainWindow
-      if (!win || win.isDestroyed()) return
-      if (win.isMinimized()) win.restore()
+      const win = mainWindow()
+      if (!win || win.isDestroyed()) {
+        return
+      }
+      if (win.isMinimized()) {
+        win.restore()
+      }
       win.show()
       win.focus()
     }
   })
 
   modelseedService.subscribe((snapshot) => {
-    const win = state.mainWindow
-    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-      win.webContents.send('modelseed:stateChanged', snapshot)
-    }
+    sendToAllFullWindows('modelseed:stateChanged', snapshot)
   })
 
   ipcMain.handle('modelseed:getState', async () => {

@@ -1,0 +1,445 @@
+name: ModelSeed Orca Daily Upstream Sync & Windows Release
+
+on:
+  schedule:
+    # Daily at 21:00 UTC = 06:00 Asia/Tokyo (3 hours before EC2 09:00 JST mirror sync)
+    - cron: '0 21 * * *'
+  push:
+    branches:
+      - main
+    paths:
+      - '.modelseed-upstream-ref'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: Force rebuild and republish even if current version is already released
+        required: false
+        type: boolean
+        default: false
+      target_tag:
+        description: Optional upstream stablyai/orca tag (e.g. v1.4.322); empty = latest release
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: modelseed-orca-daily-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-check:
+    name: Check & Merge Upstream stablyai/orca
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      needs_build: ${{ steps.sync.outputs.needs_build }}
+      version: ${{ steps.sync.outputs.version }}
+      tag: ${{ steps.sync.outputs.tag }}
+      build_ref: ${{ steps.sync.outputs.build_ref }}
+      sync_branch: ${{ steps.sync.outputs.sync_branch }}
+      upstream_sha: ${{ steps.sync.outputs.upstream_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check upstream release and run 3-way merge
+        id: sync
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ inputs.force_build || false }}
+          TARGET_TAG: ${{ inputs.target_tag || '' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          # 1. Load last synced upstream state (strip optional CR for Windows-committed files)
+          if [ ! -f .modelseed-upstream-ref ]; then
+            echo "::error::Missing .modelseed-upstream-ref in repository root."
+            exit 1
+          fi
+          # shellcheck disable=SC1090
+          source <(tr -d '\r' < .modelseed-upstream-ref)
+          UPSTREAM_REPO="${UPSTREAM_REPO:-stablyai/orca}"
+          BASE_TAG="${UPSTREAM_TAG:?Missing UPSTREAM_TAG in .modelseed-upstream-ref}"
+          BASE_SHA="${UPSTREAM_SHA:?Missing UPSTREAM_SHA in .modelseed-upstream-ref}"
+
+          # 2. Resolve target upstream release tag
+          if [ -n "$TARGET_TAG" ]; then
+            NEXT_TAG="$TARGET_TAG"
+            [[ "$NEXT_TAG" == v* ]] || NEXT_TAG="v${NEXT_TAG}"
+          else
+            NEXT_TAG="$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest" | jq -r '.tag_name')"
+          fi
+          if [ -z "$NEXT_TAG" ] || [ "$NEXT_TAG" = "null" ]; then
+            echo "::error::Could not resolve latest release tag from ${UPSTREAM_REPO}."
+            exit 1
+          fi
+          VERSION="${NEXT_TAG#v}"
+          ASSET_NAME="modelseed-orca-${VERSION}-windows-x64.exe"
+          echo "Current base: ${BASE_TAG} (${BASE_SHA})"
+          echo "Target upstream: ${NEXT_TAG} (version ${VERSION})"
+
+          # 3. Skip if this release & Windows installer asset already exist (unless force_build=true)
+          if [ "$FORCE_BUILD" != "true" ]; then
+            if gh release view "$NEXT_TAG" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null | grep -Fxq "$ASSET_NAME"; then
+              echo "Release ${NEXT_TAG} already contains ${ASSET_NAME}; skipping build."
+              {
+                echo "needs_build=false"
+                echo "version=${VERSION}"
+                echo "tag=${NEXT_TAG}"
+                echo "build_ref="
+                echo "sync_branch="
+                echo "upstream_sha=${BASE_SHA}"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # 4. If HEAD already matches target upstream tag, build directly from current HEAD
+          if [ "$NEXT_TAG" = "$BASE_TAG" ]; then
+            echo "HEAD is already synced to ${NEXT_TAG}; scheduling build directly from ${GITHUB_SHA}."
+            {
+              echo "needs_build=true"
+              echo "version=${VERSION}"
+              echo "tag=${NEXT_TAG}"
+              echo "build_ref=${GITHUB_SHA}"
+              echo "sync_branch="
+              echo "upstream_sha=${BASE_SHA}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 5. Fetch exact base and target upstream trees (shallow --depth=1 is sufficient for merge-tree)
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch --no-tags --depth=1 upstream "${BASE_SHA}"
+          git fetch --no-tags --depth=1 upstream "refs/tags/${NEXT_TAG}:refs/tags/${NEXT_TAG}"
+          NEXT_SHA="$(git rev-parse "${NEXT_TAG}^{commit}")"
+          echo "Resolved upstream ${NEXT_TAG} commit: ${NEXT_SHA}"
+
+          # 6. Normalize .github/workflows in temporary base & upstream trees to match HEAD
+          #    so upstream workflow edits never conflict and GITHUB_TOKEN push never alters .github/workflows.
+          make_normalized_commit() {
+            local src_ref="$1"
+            local parent_sha="$2"
+            local tmp_idx
+            tmp_idx="$(mktemp)"
+            rm -f "$tmp_idx"
+            GIT_INDEX_FILE="$tmp_idx" git read-tree "$src_ref"
+            GIT_INDEX_FILE="$tmp_idx" git rm -rf --cached --quiet --ignore-unmatch .github/workflows
+            while IFS=$'\t' read -r meta path; do
+              [ -n "$path" ] || continue
+              local mode="${meta%% *}"
+              local sha="${meta##* }"
+              GIT_INDEX_FILE="$tmp_idx" git update-index --add --cacheinfo "${mode},${sha},${path}"
+            done < <(git ls-tree -r HEAD -- .github/workflows)
+            local tree_sha
+            tree_sha="$(GIT_INDEX_FILE="$tmp_idx" git write-tree)"
+            rm -f "$tmp_idx"
+            if [ -n "$parent_sha" ]; then
+              git commit-tree "$tree_sha" -p "$parent_sha" -m "tmp-normalized"
+            else
+              git commit-tree "$tree_sha" -m "tmp-normalized"
+            fi
+          }
+
+          TMP_BASE="$(make_normalized_commit "$BASE_SHA" "")"
+          TMP_UPSTREAM="$(make_normalized_commit "$NEXT_SHA" "$TMP_BASE")"
+
+          # 7. Perform clean 3-way ort merge in memory without touching live branch
+          set +e
+          MERGE_OUT="$(git merge-tree --write-tree --name-only --messages --merge-base="$TMP_BASE" HEAD "$TMP_UPSTREAM" 2>&1)"
+          MERGE_RC=$?
+          set -e
+
+          if [ "$MERGE_RC" -ne 0 ]; then
+            echo "::error::Automatic 3-way merge of ${UPSTREAM_REPO} ${NEXT_TAG} encountered conflicts."
+            echo "$MERGE_OUT"
+            CONFLICTS="$(printf '%s\n' "$MERGE_OUT" | tail -n +2 | sed '/^$/q' | sed '/^$/d')"
+            gh label create "upstream-sync-conflict" --repo "${GITHUB_REPOSITORY}" --color "d93f0b" --description "Blocked automatic upstream merge due to git conflicts" 2>/dev/null || true
+            EXISTING_ISSUE="$(gh issue list --repo "${GITHUB_REPOSITORY}" --label "upstream-sync-conflict" --state open --json number --jq '.[0].number // empty')"
+            ISSUE_TITLE="[Upstream Sync Conflict] ModelSeed Orca failed to auto-merge ${NEXT_TAG}"
+            ISSUE_BODY="$(cat <<EOF
+          Automatic daily merge from \`${UPSTREAM_REPO}\` **\`${NEXT_TAG}\`** (base: \`${BASE_TAG}\`) encountered merge conflicts.
+
+          The live \`main\` branch and existing GitHub Releases were **not modified**.
+
+          ### Conflicted files
+          \`\`\`
+          ${CONFLICTS}
+          \`\`\`
+
+          ### Workflow run
+          ${RUN_URL}
+
+          ### How to resolve
+          1. Locally run \`git fetch upstream tag ${NEXT_TAG}\` and resolve the conflicts cleanly.
+          2. Update \`.modelseed-upstream-ref\` to \`${NEXT_TAG}\` / \`${NEXT_SHA}\` and push to \`main\`.
+          3. Re-run **ModelSeed Orca Daily Upstream Sync & Windows Release** (this issue will auto-close on success).
+          EOF
+          )"
+            if [ -n "$EXISTING_ISSUE" ]; then
+              gh issue edit "$EXISTING_ISSUE" --repo "${GITHUB_REPOSITORY}" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+            else
+              gh issue create --repo "${GITHUB_REPOSITORY}" --label "upstream-sync-conflict" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+            fi
+            exit 1
+          fi
+
+          MERGED_TREE="$(printf '%s\n' "$MERGE_OUT" | head -n 1)"
+
+          # 8. Stamp updated .modelseed-upstream-ref into merged tree
+          REF_CONTENT="$(printf 'UPSTREAM_REPO=%s\nUPSTREAM_TAG=%s\nUPSTREAM_SHA=%s\n' "$UPSTREAM_REPO" "$NEXT_TAG" "$NEXT_SHA")"
+          REF_BLOB="$(printf '%s' "$REF_CONTENT" | git hash-object -w --stdin)"
+          FINAL_IDX="$(mktemp)"
+          rm -f "$FINAL_IDX"
+          GIT_INDEX_FILE="$FINAL_IDX" git read-tree "$MERGED_TREE"
+          GIT_INDEX_FILE="$FINAL_IDX" git update-index --add --cacheinfo "100644,${REF_BLOB},.modelseed-upstream-ref"
+          FINAL_TREE="$(GIT_INDEX_FILE="$FINAL_IDX" git write-tree)"
+          rm -f "$FINAL_IDX"
+
+          # Assert zero workflow changes vs HEAD so GITHUB_TOKEN push always succeeds
+          WF_DIFF="$(git diff --name-only HEAD "$FINAL_TREE" -- .github/workflows)"
+          if [ -n "$WF_DIFF" ]; then
+            echo "::error::Unexpected .github/workflows diff detected: ${WF_DIFF}"
+            exit 1
+          fi
+
+          # 9. Create single-parent sync commit and push to temporary branch sync/<tag>
+          git config user.name "modelseed-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          SYNC_SHA="$(git commit-tree "$FINAL_TREE" -p HEAD -m "chore(upstream): sync ${UPSTREAM_REPO} ${NEXT_TAG}")"
+          SYNC_BRANCH="sync/${NEXT_TAG}"
+          git push --force origin "${SYNC_SHA}:refs/heads/${SYNC_BRANCH}"
+          echo "Pushed clean merge commit ${SYNC_SHA} to ${SYNC_BRANCH}"
+
+          {
+            echo "needs_build=true"
+            echo "version=${VERSION}"
+            echo "tag=${NEXT_TAG}"
+            echo "build_ref=${SYNC_BRANCH}"
+            echo "sync_branch=${SYNC_BRANCH}"
+            echo "upstream_sha=${NEXT_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-verify-release:
+    name: Test, Build & Release Windows x64 (${{ needs.sync-check.outputs.tag }})
+    needs: sync-check
+    if: needs.sync-check.outputs.needs_build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+      MODELSEED_ORCA_VERSION: ${{ needs.sync-check.outputs.version }}
+      TARGET_TAG: ${{ needs.sync-check.outputs.tag }}
+      SYNC_BRANCH: ${{ needs.sync-check.outputs.sync_branch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout build ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync-check.outputs.build_ref }}
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: package.json
+          cache: pnpm
+
+      - name: Cache Electron & electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: modelseed-orca-eb-win-${{ hashFiles('package.json') }}
+          restore-keys: |
+            modelseed-orca-eb-win-
+
+      - name: Cache Rust cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+          key: modelseed-orca-cargo-win-${{ hashFiles('native/**/Cargo.lock') }}
+          restore-keys: |
+            modelseed-orca-cargo-win-
+
+      - name: Install root dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Install mobile dependencies (for mobile-web bundle)
+        if: hashFiles('mobile/package.json') != ''
+        shell: bash
+        working-directory: mobile
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Modelseed integration & UI unit tests
+        shell: bash
+        run: pnpm exec vitest run --config config/vitest.config.ts src/main/modelseed/modelseed-integration.test.ts src/renderer/src/components/modelseed/modelseed-ui.test.ts
+
+      - name: Run full TypeScript typecheck
+        shell: bash
+        run: pnpm run typecheck
+
+      - name: Build desktop assets
+        shell: bash
+        run: pnpm run build:desktop:assets
+
+      - name: Build Windows native Rust helpers
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm run build:native
+          if [ -f config/scripts/native-build/build-orca-terminal-host.mjs ]; then
+            node config/scripts/native-build/build-orca-terminal-host.mjs
+          fi
+          if [ -f config/scripts/native-build/build-orca-sidecar.mjs ]; then
+            node config/scripts/native-build/build-orca-sidecar.mjs || echo "::warning::Optional orca-sidecar build skipped"
+          fi
+          if [ -f config/scripts/native-build/build-journal-file-lock.mjs ]; then
+            node config/scripts/native-build/build-journal-file-lock.mjs || echo "::warning::Optional journal-file-lock build skipped"
+          fi
+
+      - name: Ensure Electron native runtime
+        shell: bash
+        run: pnpm run ensure:electron-runtime
+
+      - name: Package ModelSeed Orca Windows x64 NSIS installer
+        shell: bash
+        run: pnpm exec electron-builder --config config/electron-builder.modelseed-win.config.cjs --win --x64 --publish never
+
+      - name: Verify installer binary and compute SHA-256
+        id: verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:MODELSEED_ORCA_VERSION
+          $exeName = "modelseed-orca-$ver-windows-x64.exe"
+          $exePath = Join-Path 'dist' $exeName
+          if (!(Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            throw "Expected installer not found: $exePath"
+          }
+          $item = Get-Item -LiteralPath $exePath
+          $sizeMb = [Math]::Round($item.Length / 1MB, 1)
+          Write-Host "Built installer: $exeName ($sizeMb MB / $($item.Length) bytes)"
+          if ($item.Length -lt 50MB) {
+            throw "Installer size ($sizeMb MB) is unexpectedly small (< 50 MB)"
+          }
+          $fs = [System.IO.File]::OpenRead($item.FullName)
+          try {
+            $hdr = New-Object byte[] 2
+            $null = $fs.Read($hdr, 0, 2)
+            if ($hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {
+              throw "Installer does not have a valid PE MZ header"
+            }
+          } finally {
+            $fs.Dispose()
+          }
+          $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaName = "modelseed-orca-$ver-SHA256.txt"
+          $shaPath = Join-Path 'dist' $shaName
+          [System.IO.File]::WriteAllText($shaPath, "$hash  $exeName`n", [System.Text.UTF8Encoding]::new($false))
+          Write-Host "SHA-256: $hash"
+          "exe_name=$exeName" >> $env:GITHUB_OUTPUT
+          "exe_path=$exePath" >> $env:GITHUB_OUTPUT
+          "sha_name=$shaName" >> $env:GITHUB_OUTPUT
+          "sha_path=$shaPath" >> $env:GITHUB_OUTPUT
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          "size_mb=$sizeMb" >> $env:GITHUB_OUTPUT
+
+      - name: Promote merged branch to main
+        if: needs.sync-check.outputs.sync_branch != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git push origin HEAD:refs/heads/main
+          git push origin ":refs/heads/${SYNC_BRANCH}" || true
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          EXE_NAME: ${{ steps.verify.outputs.exe_name }}
+          EXE_PATH: ${{ steps.verify.outputs.exe_path }}
+          SHA_NAME: ${{ steps.verify.outputs.sha_name }}
+          SHA_PATH: ${{ steps.verify.outputs.sha_path }}
+          SHA256: ${{ steps.verify.outputs.sha256 }}
+          SIZE_MB: ${{ steps.verify.outputs.size_mb }}
+          UPSTREAM_SHA: ${{ needs.sync-check.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          NOTES="$(cat <<EOF
+          Automated ModelSeed Orca Windows x64 build synced with upstream [\`stablyai/orca ${TARGET_TAG}\`](https://github.com/stablyai/orca/releases/tag/${TARGET_TAG}) (\`${UPSTREAM_SHA}\`).
+
+          ### Verification
+          - Modelseed integration & UI unit tests: **passed**
+          - Full TypeScript typecheck: **passed**
+          - Installer: \`${EXE_NAME}\` (${SIZE_MB} MB)
+          - SHA-256: \`${SHA256}\`
+          EOF
+          )"
+          if gh release view "$TARGET_TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TARGET_TAG" "$EXE_PATH" "$SHA_PATH" --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "$TARGET_TAG" --repo "${GITHUB_REPOSITORY}" --title "ModelSeed Orca ${MODELSEED_ORCA_VERSION}" --notes "$NOTES" --latest
+          else
+            gh release create "$TARGET_TAG" "$EXE_PATH" "$SHA_PATH" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target main \
+              --title "ModelSeed Orca ${MODELSEED_ORCA_VERSION}" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+      - name: Auto-close resolved upstream sync issues
+        shell: bash
+        run: |
+          set -euo pipefail
+          for lbl in upstream-sync-conflict upstream-sync-failed; do
+            for num in $(gh issue list --repo "${GITHUB_REPOSITORY}" --label "$lbl" --state open --json number --jq '.[].number'); do
+              gh issue close "$num" --repo "${GITHUB_REPOSITORY}" --comment "Resolved automatically by successful release [${TARGET_TAG}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TARGET_TAG})." || true
+            done
+          done
+
+      - name: Cleanup temp branch and report failure issue
+        if: failure()
+        shell: bash
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set +e
+          if [ -n "$SYNC_BRANCH" ]; then
+            git push origin ":refs/heads/${SYNC_BRANCH}" 2>/dev/null || true
+          fi
+          gh label create "upstream-sync-failed" --repo "${GITHUB_REPOSITORY}" --color "b60205" --description "Automated upstream sync test or Windows build failed" 2>/dev/null || true
+          EXISTING_ISSUE="$(gh issue list --repo "${GITHUB_REPOSITORY}" --label "upstream-sync-failed" --state open --json number --jq '.[0].number // empty')"
+          ISSUE_TITLE="[Upstream Sync Failed] ModelSeed Orca ${TARGET_TAG} build/test failed"
+          ISSUE_BODY="$(cat <<EOF
+          Automated build or test verification for **\`${TARGET_TAG}\`** failed on \`windows-latest\`.
+
+          The live \`main\` branch and existing GitHub Releases were **not modified**.
+
+          ### Workflow run
+          ${RUN_URL}
+          EOF
+          )"
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue edit "$EXISTING_ISSUE" --repo "${GITHUB_REPOSITORY}" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+          else
+            gh issue create --repo "${GITHUB_REPOSITORY}" --label "upstream-sync-failed" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+          fi

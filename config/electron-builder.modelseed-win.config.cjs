@@ -1,4 +1,4 @@
-const { existsSync } = require('node:fs')
+const { existsSync, readFileSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const {
   createPackagedRuntimeNodeModuleResources,
@@ -9,6 +9,9 @@ const {
   verifyPackagedDaemonEntryBoots
 } = require('./scripts/desktop-distribution/runtime-verification/verify-packaged-daemon-entry.cjs')
 const { bundledRipgrepExtraResources, finalizePackagedRipgrep } = require('./bundled-ripgrep-resources.cjs')
+const {
+  packageWindowsWerHelper
+} = require('./scripts/desktop-distribution/windows/package-windows-wer-helper.cjs')
 
 const rootDir = join(__dirname, '..')
 const pkg = require('../package.json')
@@ -17,6 +20,13 @@ const MODELSEED_ORCA_VERSION = (process.env.MODELSEED_ORCA_VERSION || pkg.versio
 function existingResource(from, to, filter) {
   if (!existsSync(join(rootDir, from))) return []
   return [{ from, to, ...(filter ? { filter } : {}) }]
+}
+
+function stampPackagedCliVersion(resourcesDir, version) {
+  const packageJsonPath = join(resourcesDir, 'app.asar.unpacked', 'out', 'package.json')
+  if (!existsSync(packageJsonPath)) return
+  const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
+  writeFileSync(packageJsonPath, `${JSON.stringify({ ...packageJson, version }, null, 2)}\n`)
 }
 
 /** @type {import('electron-builder').Configuration} */
@@ -37,10 +47,15 @@ module.exports = {
     'out/**/*',
     '!out/**/*.map',
     '!out/**/*.test.js',
+    '!out/mobile-web-sourcemaps/**',
     '!out/renderer/.vite{,/**/*}',
     '!out/web{,/**/*}',
     '!out/electron-dev{,/**/*}',
+    '!out/desktop-bun-aot{,/**/*}',
+    '!out/desktop-bun-aot-core{,/**/*}',
     '!out/orcad{,/**/*}',
+    '!out/orcad-*{,/**/*}',
+    '!out/.orcad-*{,/**/*}',
     '!out/runtimes{,/**/*}',
     '!out/node-runtime-cache{,/**/*}',
     '!out/relay{,/**/*}',
@@ -51,6 +66,9 @@ module.exports = {
     '!resources/native-chat-visuals/**',
     '!resources/plugins/launch/**',
     '!resources/win32{,/**/*}',
+    '!resources/darwin{,/**/*}',
+    '!resources/linux{,/**/*}',
+    '!resources/icon-source{,/**/*}',
     '!node_modules/{transcribe-cpp,@transcribe-cpp,koffi,@koromix}{,/**/*}'
   ],
   asarUnpack: [
@@ -66,6 +84,7 @@ module.exports = {
     'out/main/copilot/**',
     'out/main/cursor/**',
     'out/main/droid/**',
+    'out/main/gemini/**',
     'out/main/gitlab/projects/project-ref-parser.js',
     'out/main/grok/**',
     'out/main/hermes/**',
@@ -85,10 +104,12 @@ module.exports = {
     'out/main/backend/node-service-environment.js',
     'out/main/mcp-servers/agent-files/mcp-connect-bridge.js',
     'out/main/daemon-entry.js',
+    'out/main/daemon-relay-entry.js',
     'out/main/session-scanner-service-entry.js',
     'out/main/wsl-transcript-fs-process-entry.js',
     'out/main/foreign-sqlite-reader-entry.js',
     'out/main/agent-identity-worker-entry.js',
+    'out/main/imessage-worker-entry.js',
     'out/main/bots-db-worker-entry.js',
     'out/main/orchestration-reader-entry.js',
     'out/main/session-search-worker-entry.js',
@@ -101,8 +122,10 @@ module.exports = {
     'out/main/orcad/orcad-local-serve-selection-entry.js',
     'out/main/orcad/instance-lock/orcad-stale-lock-reclaim.js',
     'out/main/orcad/profile-state/orcad-host-identity-reset.js',
+    'out/main/managed-server/orcad-serve-update-runtime.js',
     'out/main/chunks/**',
     'out/renderer/**',
+    'out/mobile-web/**',
     'resources/**',
     'node_modules/ws/**',
     'node_modules/tweetnacl/**',
@@ -117,13 +140,25 @@ module.exports = {
     extraResources: [
       ...createPackagedRuntimeNodeModuleResources('win32'),
       ...bundledRipgrepExtraResources,
+      ...existingResource('out/relay', 'relay'),
+      ...existingResource('native/journal-file-lock/.build/journal-file-lock.exe', 'bin/journal-file-lock.exe'),
+      ...existingResource('native/journal-file-lock/.build/x64', 'bin', ['journal-file-lock.exe']),
+      ...existingResource('native/orca-sidecar/.build/win32-x64', 'bin', ['orca-sidecar.exe']),
+      ...existingResource('native/orca-terminal-host/.build/win32-x64', 'bin', ['orca-terminal-host.exe']),
+      ...existingResource('resources/win32/bin/orca.cmd', 'bin/orca.cmd'),
+      ...existingResource('native/windows-cli-launcher/.build/orca.exe', 'bin/orca.exe'),
+      ...existingResource(
+        'native/windows-cli-launcher/.build/orca-administrator-restart.exe',
+        'bin/orca-administrator-restart.exe'
+      ),
+      ...existingResource('native/windows-agent-hook/.build/orca-agent-hook.exe', 'bin/orca-agent-hook.exe'),
       ...existingResource('resources/plugins/launch', 'plugins/launch'),
       ...existingResource('resources/plugins', 'plugins', ['declarative/*.d.ts', 'types/*.d.ts']),
       ...existingResource('resources/skills', 'skills'),
       ...existingResource('resources/native-chat-visuals', 'native-chat-visuals'),
       ...existingResource('resources/onboarding/feature-wall', 'onboarding/feature-wall'),
       ...existingResource(
-        'node_modules/emojibase-data/en/shortcodes/emojibase.json',
+        'src/shared/text/emojibase-en-shortcodes.json',
         'node_modules/emojibase-data/en/shortcodes/emojibase.json'
       ),
       ...existingResource(
@@ -144,7 +179,11 @@ module.exports = {
     createDesktopShortcut: 'always'
   },
   afterPack: async (context) => {
+    if (existsSync(join(context.appOutDir, 'electron_wer.dll'))) {
+      packageWindowsWerHelper(context.appOutDir, context.packager.appInfo.productFilename)
+    }
     const resourcesDir = join(context.appOutDir, 'resources')
+    stampPackagedCliVersion(resourcesDir, context.packager.appInfo.version)
     prunePackagedRuntimeNodeModules(resourcesDir, context.electronPlatformName, context.arch)
     verifyPackagedMainRuntimeDeps(resourcesDir)
     finalizePackagedRipgrep(resourcesDir)
