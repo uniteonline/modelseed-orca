@@ -24,6 +24,7 @@ import {
   getModelseedCopy,
   useModelseedLocale
 } from '@/components/modelseed/modelseed-copy'
+import { connectorAskerInitials } from '#shared/connectors/connector-message-asker-view'
 
 export function accountStatusCopy(
   state: 'local' | 'unconfigured' | 'connected' | 'reconnect-required' | undefined,
@@ -57,24 +58,30 @@ export function accountStatusCopy(
 /** An Orca account's row: who it is, its status line, then the row's actions. */
 export function OrcaAccountHeader({
   name,
+  email,
   line,
   connected,
   children
 }: {
-  name: string | undefined
+  name?: string | undefined
+  email?: string | undefined
   line: string
   connected?: boolean
   children: React.ReactNode
 }): React.JSX.Element {
   const t = useTranslate()
+  const initials = connectorAskerInitials(name?.trim() || email || '')
   return (
     <div className="flex flex-wrap items-center gap-4">
-      <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-        <CircleUserRound className="size-5" />
+      <div
+        aria-hidden
+        className="flex size-11 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-muted-foreground"
+      >
+        {initials || <CircleUserRound className="size-5" />}
       </div>
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 grow basis-48 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm font-medium">
+          <p className="text-sm font-medium wrap-anywhere">
             {name?.trim() || t('auto.components.settings.orcaAccount.account', 'ModelSeed account')}
           </p>
           {connected ? (
@@ -124,12 +131,9 @@ export function OrcaAccountSettingsPane(): React.JSX.Element {
     <div className="space-y-6">
       <OrcaAccountHeader
         name={snapshot.user?.name || copy.accountPaneTitle}
+        email={snapshot.user?.email}
         connected={connected}
-        line={
-          connected
-            ? snapshot.user?.email || copy.accountPaneConnected
-            : copy.loginSubtitle
-        }
+        line={connected ? snapshot.user?.email || copy.accountPaneConnected : copy.loginSubtitle}
       >
         {connected ? (
           <div className="flex items-center gap-2">
@@ -271,7 +275,10 @@ export function OrcaAccountSettingsPane(): React.JSX.Element {
                       aria-label={copy.refreshModels}
                       onClick={() => void refreshModels()}
                     >
-                      <RefreshCw className={cn('size-3', refreshing && 'animate-spin')} aria-hidden />
+                      <RefreshCw
+                        className={cn('size-3', refreshing && 'animate-spin')}
+                        aria-hidden
+                      />
                     </Button>
                   </div>
                   <p className="text-xs leading-5 text-muted-foreground">
